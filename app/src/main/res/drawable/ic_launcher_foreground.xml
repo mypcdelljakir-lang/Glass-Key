@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer glass keyboard bezel inside 66dp safe zone (21..87) -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M29,34 L79,34 C82.3,34 85,36.7 85,40 L85,68 C85,71.3 82.3,74 79,74 L29,74 C25.7,74 23,71.3 23,68 L23,40 C23,36.7 25.7,34 29,34 Z" />
+    <!-- Top row keys -->
+    <path
+        android:fillColor="#1E293B"
+        android:pathData="M29,40 h8 v7 h-8 z M40,40 h8 v7 h-8 z M51,40 h8 v7 h-8 z M62,40 h8 v7 h-8 z M73,40 h6 v7 h-6 z" />
+    <!-- Middle row keys -->
+    <path
+        android:fillColor="#1E293B"
+        android:pathData="M31,50 h8 v7 h-8 z M42,50 h8 v7 h-8 z M53,50 h8 v7 h-8 z M64,50 h13 v7 h-13 z" />
+    <!-- Bottom spacebar -->
+    <path
+        android:fillColor="#334155"
+        android:pathData="M34,60 h30 v7 h-30 z" />
+    <!-- Blue accent Enter key matching GlassKey theme -->
+    <path
+        android:fillColor="#1A8CFF"
+        android:pathData="M67,60 h12 v7 h-12 z" />
+</vector>

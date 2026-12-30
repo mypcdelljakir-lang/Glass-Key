@@ -1,0 +1,6 @@
+{
+  "name": "GlassKey",
+  "description": "Programmatic semi-transparent glass Android keyboard (InputMethodService) built in pure Kotlin Views without XML layouts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

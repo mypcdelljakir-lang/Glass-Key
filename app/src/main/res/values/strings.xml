@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">GlassKey</string>
+    <string name="ime_service_name">GlassKey Keyboard</string>
+    <string name="ime_subtype_english">English (US)</string>
+    <string name="companion_subtitle">Borderless Fluffy PNG Keyboard</string>
+    <string name="status_enabled">Enabled in System</string>
+    <string name="status_disabled">Not Enabled Yet</string>
+    <string name="status_selected">Active Keyboard</string>
+    <string name="status_not_selected">Not Active</string>
+    <string name="action_enable_keyboard">Enable GlassKey</string>
+    <string name="action_select_keyboard">Switch Input Method</string>
+    <string name="action_clear_text">Clear</string>
+    <string name="playground_label">Live Typing Playground</string>
+    <string name="playground_hint">Tap here to test GlassKey or type directly…</string>
+    <string name="preview_section_title">Interactive Fluffy PNG Keyboard Preview</string>
+    <string name="settings_section_title">Keyboard Tint &amp; Layout</string>
+    <string name="setting_haptic">Haptic keypress feedback</string>
+    <string name="setting_number_row">Show top number row</string>
+    <string name="setting_emoji_strip">Show quick emoji strip</string>
+    <string name="setting_theme">Fur Tint Theme</string>
+    <string name="architecture_title">InputMethodService Integration</string>
+    <string name="architecture_body">GlassKey builds its entire view hierarchy (LinearLayout, TextView, ImageButton, FurKeyDrawable) in pure Kotlin with zero XML layouts and renders every key purely from the bundled transparent fluffy PNG assets with zero borders.</string>
+</resources>
