@@ -64,11 +64,14 @@ class GlassKeyboardView(
     private var numPadContainer: View? = null
     private var numPadView: NumPadView? = null
     private var moreToolsContainer: MoreToolsView? = null
+    private var translateBarView: TranslateBarView? = null
     private var deckContainer: FrameLayout? = null
 
     private var selectedCharCount: Int = 0
     private var canUndoState: Boolean = true
     private var canRedoState: Boolean = true
+    private var isTranslateMode: Boolean = false
+    private val keyboardTranslator: KeyboardTranslator by lazy { KeyboardTranslator(context) }
 
     private var shiftButton: ImageButton? = null
     private var shiftIconDrawable: ShiftIconDrawable? = null
@@ -179,6 +182,8 @@ class GlassKeyboardView(
         hideKeyPreviewImmediately()
         hideAltSuggestionPopup()
         dismissSuggestionPopup()
+        translateBarView?.dismissLanguagePicker()
+        keyboardTranslator.close()
         mainHandler.removeCallbacksAndMessages(null)
         super.onDetachedFromWindow()
     }
@@ -263,6 +268,9 @@ class GlassKeyboardView(
     fun resetToQwerty() {
         mode = KeyboardMode.QWERTY
         shiftState = ShiftState.OFF
+        isTranslateMode = false
+        translateBarView?.clearDraft()
+        translateBarView?.dismissLanguagePicker()
         editPadView?.resetSelectMode()
         syncModeVisibility()
         syncLetterKeyCase()
@@ -316,7 +324,12 @@ class GlassKeyboardView(
         toolbarWrapperFrame = toolbarFrame
         addView(toolbarFrame)
 
-        // 2. Keyboard Deck (QWERTY / Symbols / Emoji / Clipboard / Cursor Pad / NumPad / More Tools)
+        // 2. Optional Live Translate Bar positioned directly below the toolbar when active
+        val tBar = buildTranslateBar()
+        translateBarView = tBar
+        addView(tBar)
+
+        // 3. Keyboard Deck (QWERTY / Symbols / Emoji / Clipboard / Cursor Pad / NumPad / More Tools)
         val deck = FrameLayout(context).apply {
             clipChildren = false
             clipToPadding = false
@@ -1259,16 +1272,63 @@ class GlassKeyboardView(
                 handleMoreToolSelection(toolId)
             }
         ).also { panel ->
-            panel.refresh(settings = settings)
+            panel.refresh(
+                settings = settings,
+                isTranslateActive = isTranslateMode,
+                sourceLang = KeyboardTranslator.findLanguage(keyboardTranslator.getSavedSourceCode()),
+                targetLang = KeyboardTranslator.findLanguage(keyboardTranslator.getSavedTargetCode())
+            )
         }
     }
 
     private fun refreshMoreToolsPanel() {
-        moreToolsContainer?.refresh(settings = settings)
+        val bar = translateBarView
+        val src = KeyboardTranslator.findLanguage(bar?.sourceCode ?: keyboardTranslator.getSavedSourceCode())
+        val tgt = KeyboardTranslator.findLanguage(bar?.targetCode ?: keyboardTranslator.getSavedTargetCode())
+        moreToolsContainer?.refresh(
+            settings = settings,
+            isTranslateActive = isTranslateMode,
+            sourceLang = src,
+            targetLang = tgt
+        )
+    }
+
+    private fun buildTranslateBar(): TranslateBarView {
+        return TranslateBarView(
+            context = context,
+            translator = keyboardTranslator,
+            onHaptic = { performKeyHaptic() },
+            onGrabTextRequested = { listener?.getActiveBoxText().orEmpty() },
+            onCommitTranslatedText = { translated ->
+                listener?.onTextInput(translated)
+            },
+            onCloseTranslate = {
+                isTranslateMode = false
+                translateBarView?.clearDraft()
+                syncModeVisibility()
+                refreshMoreToolsPanel()
+            },
+            onLanguagePairChanged = { _, _ ->
+                refreshMoreToolsPanel()
+            }
+        )
     }
 
     private fun handleMoreToolSelection(toolId: MoreToolId) {
         when (toolId) {
+            MoreToolId.TRANSLATE -> {
+                isTranslateMode = !isTranslateMode
+                mode = KeyboardMode.QWERTY
+                syncModeVisibility()
+                if (isTranslateMode) {
+                    val selected = listener?.getActiveSelectionText().orEmpty()
+                    translateBarView?.onOpened(selected)
+                } else {
+                    translateBarView?.clearDraft()
+                    translateBarView?.dismissLanguagePicker()
+                }
+                refreshMoreToolsPanel()
+            }
             MoreToolId.SETTINGS -> {
                 mode = KeyboardMode.QWERTY
                 syncModeVisibility()
@@ -1720,6 +1780,7 @@ class GlassKeyboardView(
     }
 
     private fun trackWordChar(text: String) {
+        if (isTranslateMode) return
         val ch = text.firstOrNull() ?: return
         if (text.length == 1 && (ch.isLetterOrDigit() || ch == '\'' || ch == '-')) {
             currentWordPrefix += ch
@@ -1738,23 +1799,45 @@ class GlassKeyboardView(
     }
 
     private fun dispatchTypedText(text: String) {
-        listener?.onTextInput(text)
+        if (isTranslateMode) {
+            translateBarView?.appendText(text)
+        } else {
+            listener?.onTextInput(text)
+        }
     }
 
     private fun dispatchBackspace() {
-        listener?.onBackspace()
+        if (isTranslateMode) {
+            translateBarView?.backspace()
+        } else {
+            listener?.onBackspace()
+        }
     }
 
     private fun dispatchSpace() {
-        listener?.onSpace()
+        if (isTranslateMode) {
+            translateBarView?.appendText(" ")
+        } else {
+            listener?.onSpace()
+        }
     }
 
     private fun dispatchEnterAction() {
+        if (isTranslateMode && translateBarView?.commitOrFinish() == true) {
+            return
+        }
         listener?.onEnterAction()
     }
 
     private fun dispatchPaste() {
-        listener?.onPaste()
+        if (isTranslateMode) {
+            val clip = listener?.getClipboardPreviewItems()?.firstOrNull()
+            if (!clip.isNullOrEmpty()) {
+                translateBarView?.appendText(clip)
+            }
+        } else {
+            listener?.onPaste()
+        }
     }
 
     private fun syncModeVisibility() {
@@ -1763,6 +1846,9 @@ class GlassKeyboardView(
         val isNumpad = mode == KeyboardMode.NUMPAD
         val isEmoji = mode == KeyboardMode.EMOJI_PANEL
         val isMoreTools = mode == KeyboardMode.MORE_TOOLS
+        val isTextDeck = mode == KeyboardMode.QWERTY ||
+            mode == KeyboardMode.SYMBOLS_PRIMARY ||
+            mode == KeyboardMode.SYMBOLS_SECONDARY
 
         if (isEmoji || isMoreTools) {
             dismissSuggestionPopup()
@@ -1772,6 +1858,8 @@ class GlassKeyboardView(
         toolbarWrapperFrame?.visibility = View.VISIBLE
         utilityToolbarRow?.visibility = if (isVoiceMode) View.INVISIBLE else View.VISIBLE
         voiceOverlayRow?.visibility = if (isVoiceMode) View.VISIBLE else View.GONE
+
+        translateBarView?.visibility = if (isTranslateMode && isTextDeck) View.VISIBLE else View.GONE
 
         qwertyContainer?.visibility =
             if (mode == KeyboardMode.QWERTY) View.VISIBLE else View.GONE

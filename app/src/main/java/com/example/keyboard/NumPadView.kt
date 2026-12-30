@@ -129,18 +129,18 @@ class NumPadView(
             }
         }
 
-        // Left single-column operator list (+, -, /, .) matching the 4 rows of the grid
+        // Left single-column operator list (+, -, ., ␣) matching the 4 rows of the grid
         val operatorColumn = LinearLayout(context).apply {
             orientation = VERTICAL
             clipChildren = false
             clipToPadding = false
             layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, LEFT_COL_WEIGHT)
 
-            val ops = listOf("+", "-", "/", ".")
+            val ops = listOf("+", "-", ".", "␣")
             ops.forEachIndexed { rIdx, sym ->
                 addView(TextView(context).apply {
                     text = sym
-                    textSize = 25f
+                    textSize = if (sym == "␣") 20f else 25f
                     typeface = boldTypeface
                     setTextColor(palette.keyTextColor)
                     setShadowLayer(2f, 0f, 1f, COLOR_FUR_SHADOW)
@@ -149,7 +149,7 @@ class NumPadView(
                     paint.isFakeBoldText = true
                     isClickable = true
                     isFocusable = true
-                    contentDescription = "Insert $sym"
+                    contentDescription = if (sym == "␣") "Space" else "Insert $sym"
                     background = createFurSurface(FurKeyShape.RECT)
                     layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
                         val m = dp(2.5f)
@@ -157,7 +157,11 @@ class NumPadView(
                     }
                     setOnClickListener {
                         onHaptic()
-                        listenerProvider()?.onTextInput(sym)
+                        if (sym == "␣") {
+                            listenerProvider()?.onSpace()
+                        } else {
+                            listenerProvider()?.onTextInput(sym)
+                        }
                     }
                 })
             }
@@ -285,32 +289,6 @@ class NumPadView(
         }
         upperBlock.addView(rightColumn)
         addView(upperBlock)
-
-        // 3. Compact bottom Spacebar row
-        val spaceRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            clipChildren = false
-            clipToPadding = false
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(44f))
-
-            addView(ImageButton(context).apply {
-                setImageDrawable(SpaceBarIconDrawable(palette.keyTextColor, dp(24f)))
-                scaleType = ImageView.ScaleType.CENTER
-                contentDescription = "Space"
-                isClickable = true
-                isFocusable = true
-                background = createFurSurface(FurKeyShape.SPACEBAR)
-                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
-                    val m = dp(2.5f)
-                    setMargins(m, 0, m, 0)
-                }
-                setOnClickListener {
-                    onHaptic()
-                    listenerProvider()?.onSpace()
-                }
-            })
-        }
-        addView(spaceRow)
     }
 
     private fun createDigitKey(digit: Int, shape: FurKeyShape): TextView {
