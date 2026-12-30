@@ -37,7 +37,6 @@ enum class ToolbarAction {
     NUMPAD,
     SETTINGS,
     MORE_TOOLS,
-    TRANSLATE,
     VOICE_INPUT
 }
 

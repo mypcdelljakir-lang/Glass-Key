@@ -14,7 +14,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 enum class MoreToolId {
-    TRANSLATE,
     SETTINGS,
     NUMBER_ROW,
     THEME,
@@ -81,25 +80,13 @@ class MoreToolsView(
         addView(scroll)
     }
 
-    fun refresh(
-        settings: GlassKeyboardSettings,
-        isTranslateActive: Boolean,
-        sourceLang: TranslateLangOption,
-        targetLang: TranslateLangOption
-    ) {
+    fun refresh(settings: GlassKeyboardSettings) {
         gridContainer.removeAllViews()
         val iconPx = dp(24f)
         val themeName = GlassKeyboardThemes.findById(settings.themeId).displayName
             .replace(" Fur", "")
 
         val tools = listOf(
-            ToolDescriptor(
-                id = MoreToolId.TRANSLATE,
-                title = "Translate",
-                icon = TranslateIconDrawable(palette.keyTextColor, iconPx),
-                statusText = "${sourceLang.shortName} ⇄ ${targetLang.shortName}",
-                isHighlighted = isTranslateActive
-            ),
             ToolDescriptor(
                 id = MoreToolId.SETTINGS,
                 title = "Settings",
