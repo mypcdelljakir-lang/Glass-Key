@@ -1,0 +1,51 @@
+name: Build Rupantor Native (.so)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'native/glasskey-rupantor/**'
+      - '.github/workflows/build-rupantor-native.yml'
+
+jobs:
+  build-android-so:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain & Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r26d
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build libglasskey_rupantor.so for arm64-v8a, armeabi-v7a, x86_64
+        working-directory: native/glasskey-rupantor
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          cargo ndk \
+            -t arm64-v8a \
+            -t armeabi-v7a \
+            -t x86_64 \
+            -o ../../app/src/main/jniLibs \
+            build --release
+
+      - name: Verify generated .so files
+        run: ls -lh app/src/main/jniLibs/*/libglasskey_rupantor.so
+
+      - name: Upload jniLibs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rupantor-jniLibs
+          path: app/src/main/jniLibs/*/libglasskey_rupantor.so
+          if-no-files-found: error

@@ -62,7 +62,8 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardListener {
                     val ic = currentInputConnection ?: return
                     captureUndoSnapshot()
                     ic.commitText("$text ", 1)
-                    keyboardView?.updateWordPrefix("")
+                    val lastWord = text.trim().split(Regex("\\s+")).lastOrNull().orEmpty()
+                    keyboardView?.updateWordContext("", lastWord)
                 }
 
                 override fun onVoicePermissionNeeded() {
@@ -116,7 +117,9 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardListener {
         ClipboardHistoryStore.syncFromSystemClipboard(this, forceCapture = false)
         val selectedLen = currentInputConnection?.getSelectedText(0)?.length ?: 0
         view.updateSelectionState(selectedLen, canUndo = true, canRedo = true)
-        view.updateWordPrefix(currentWordPrefix())
+        val (prefix, prevWord) = currentWordContext()
+        view.updateWordContext(prefix, prevWord)
+        view.updateAutoCapitalize(shouldAutoCapitalize())
     }
 
     override fun onUpdateSelection(
@@ -142,7 +145,11 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardListener {
         }
         val count = abs(lastSelEnd - lastSelStart)
         keyboardView?.updateSelectionState(count, canUndo = true, canRedo = true)
-        keyboardView?.updateWordPrefix(currentWordPrefix())
+        val (prefix, prevWord) = currentWordContext()
+        keyboardView?.updateWordContext(prefix, prevWord)
+        if (oldSelStart != newSelStart || oldSelEnd != newSelEnd) {
+            keyboardView?.updateAutoCapitalize(shouldAutoCapitalize())
+        }
     }
 
     override fun onWindowShown() {
@@ -215,7 +222,8 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardListener {
     override fun onEnterAction() {
         val ic = currentInputConnection ?: return
         val word = currentWordPrefix()
-        if (word.length >= 2) {
+        val isBanglish = GlassKeyboardPreferences.load(this).inputLanguageId == InputLanguage.BANGLISH.id
+        if (!isBanglish && word.length >= 2) {
             WordSuggestionEngine.learnWord(this, word)
         }
         val info = currentInputEditorInfo
@@ -228,43 +236,116 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardListener {
             captureUndoSnapshot()
             sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
         }
-        keyboardView?.updateWordPrefix("")
+        keyboardView?.updateWordContext("", "")
     }
 
     override fun onSpace() {
         val word = currentWordPrefix()
-        if (word.length >= 2) {
+        val isBanglish = GlassKeyboardPreferences.load(this).inputLanguageId == InputLanguage.BANGLISH.id
+        if (!isBanglish && word.length >= 2) {
             WordSuggestionEngine.learnWord(this, word)
         }
         captureUndoSnapshot()
         currentInputConnection?.commitText(" ", 1)
-        keyboardView?.updateWordPrefix("")
+        keyboardView?.updateWordContext("", word)
     }
 
     override fun onSuggestionSelected(word: String, replaceLength: Int) {
         val ic = currentInputConnection ?: return
         captureUndoSnapshot()
-        if (replaceLength > 0) {
-            ic.deleteSurroundingText(replaceLength, 0)
+        val before = ic.getTextBeforeCursor(64, 0)?.toString()
+        val actualReplaceLen = if (replaceLength > 0 && before != null) {
+            val wordTailLen = before.takeLastWhile(::isWordChar).length
+            // Handle multi-word Banglish re-picks (e.g. "বুঝতে পারছিনা") whose length includes internal space
+            if (replaceLength > wordTailLen &&
+                before.length >= replaceLength &&
+                !before.takeLast(replaceLength).contains('\n')
+            ) {
+                replaceLength
+            } else {
+                wordTailLen
+            }
+        } else if (before != null) {
+            before.takeLastWhile(::isWordChar).length
+        } else {
+            replaceLength.coerceAtLeast(0)
+        }
+        if (actualReplaceLen > 0) {
+            ic.deleteSurroundingText(actualReplaceLen, 0)
         }
         ic.commitText("$word ", 1)
-        WordSuggestionEngine.learnWord(this, word)
-        keyboardView?.updateWordPrefix("")
+        keyboardView?.updateWordContext("", word)
     }
 
     override fun onDeleteCurrentWord(replaceLength: Int) {
         val ic = currentInputConnection ?: return
-        val actual = if (replaceLength > 0) replaceLength else currentWordPrefix().length
+        val before = ic.getTextBeforeCursor(64, 0)?.toString()
+        val actual = if (before != null) {
+            before.takeLastWhile(::isWordChar).length
+        } else {
+            replaceLength.coerceAtLeast(0)
+        }
         if (actual > 0) {
             captureUndoSnapshot()
             ic.deleteSurroundingText(actual, 0)
         }
-        keyboardView?.updateWordPrefix("")
+        val (_, prevWord) = currentWordContext()
+        keyboardView?.updateWordContext("", prevWord)
     }
 
+    override fun onTrimSpaceBeforeComma() {
+        val ic = currentInputConnection ?: return
+        val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+        if (before.endsWith(" ")) {
+            ic.deleteSurroundingText(1, 0)
+        }
+    }
+
+    override fun onLanguageModeChanged(language: InputLanguage) {
+        GlassKeyboardPreferences.saveInputLanguageId(this, language.id)
+        keyboardView?.updateAutoCapitalize(shouldAutoCapitalize())
+    }
+
+    private fun isWordChar(ch: Char): Boolean =
+        ch.isLetterOrDigit() || ch in '\u0980'..'\u09FF' || ch == '\'' || ch == '-' || ch == '^' || ch == ':'
+
     private fun currentWordPrefix(): String {
-        val before = currentInputConnection?.getTextBeforeCursor(32, 0)?.toString().orEmpty()
-        return before.takeLastWhile { it.isLetterOrDigit() || it == '\'' || it == '-' }
+        val before = currentInputConnection?.getTextBeforeCursor(64, 0)?.toString().orEmpty()
+        return before.takeLastWhile(::isWordChar)
+    }
+
+    private fun currentWordContext(): Pair<String, String> {
+        val before = currentInputConnection?.getTextBeforeCursor(64, 0)?.toString().orEmpty()
+        val prefix = before.takeLastWhile(::isWordChar)
+        val withoutPrefix = before.dropLast(prefix.length)
+        val trimmedBefore = withoutPrefix.trimEnd { !isWordChar(it) }
+        val prevWord = if (trimmedBefore.isNotEmpty() && withoutPrefix.lastOrNull()?.let { it == ' ' || it == '\t' } == true) {
+            trimmedBefore.takeLastWhile(::isWordChar)
+        } else {
+            ""
+        }
+        return prefix to prevWord
+    }
+
+    private fun shouldAutoCapitalize(): Boolean {
+        val currentLang = InputLanguage.fromId(GlassKeyboardPreferences.load(this).inputLanguageId)
+        if (currentLang == InputLanguage.BANGLISH) return false
+        val ic = currentInputConnection ?: return false
+        val info = currentInputEditorInfo
+        if (info != null) {
+            val variation = info.inputType and android.text.InputType.TYPE_MASK_VARIATION
+            val isNoAutoCapField =
+                variation == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                variation == android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
+                variation == android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+                variation == android.text.InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
+                variation == android.text.InputType.TYPE_TEXT_VARIATION_URI
+            if (isNoAutoCapField) return false
+        }
+        val before = ic.getTextBeforeCursor(8, 0) ?: return false
+        val trimmed = before.toString().trimEnd(' ', '\t')
+        return trimmed.isEmpty() || trimmed.endsWith('\n') || trimmed.endsWith('\r')
     }
 
     override fun onCursorMove(deltaX: Int, deltaY: Int) {
@@ -624,18 +705,7 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardListener {
                 selectionAnchor = null
                 selEnd
             }
-            val focus = if (extendSelection && selectionAnchor != null) {
-                if (selStart == selectionAnchor) selEnd else selStart
-            } else {
-                if (toEnd) selEnd else selStart
-            }
-            val target = if (toEnd) {
-                val nextNl = text.indexOf('\n', focus.coerceIn(0, len))
-                if (nextNl == -1) len else nextNl
-            } else {
-                val prevNl = if (focus > 0) text.lastIndexOf('\n', (focus - 1).coerceAtLeast(0)) else -1
-                if (prevNl == -1) 0 else prevNl + 1
-            }
+            val target = if (toEnd) len else 0
             if (extendSelection) {
                 selectionAnchor = anchor
                 ic.setSelection(anchor, target)
@@ -644,8 +714,21 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardListener {
             }
             return
         }
+        val allText = readAllInputText(ic)
+        if (allText.isNotEmpty() || !toEnd) {
+            val target = if (toEnd) allText.length else 0
+            if (extendSelection) {
+                val anchor = selectionAnchor ?: if (toEnd) lastSelStart else lastSelEnd
+                selectionAnchor = anchor
+                ic.setSelection(anchor, target)
+            } else {
+                selectionAnchor = null
+                ic.setSelection(target, target)
+            }
+            return
+        }
         val keyCode = if (toEnd) KeyEvent.KEYCODE_MOVE_END else KeyEvent.KEYCODE_MOVE_HOME
-        val meta = if (extendSelection) KeyEvent.META_SHIFT_ON else 0
+        val meta = KeyEvent.META_CTRL_ON or (if (extendSelection) KeyEvent.META_SHIFT_ON else 0)
         sendModifiedKey(keyCode, meta)
     }
 

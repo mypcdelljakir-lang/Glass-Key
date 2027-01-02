@@ -47,8 +47,10 @@ class GlassKeyboardView(
     private var palette: GlassThemePalette = GlassKeyboardThemes.findById(initialSettings.themeId)
     private var mode: KeyboardMode = KeyboardMode.QWERTY
     private var shiftState: ShiftState = ShiftState.OFF
+    private var isShiftAutoApplied: Boolean = false
     private var imeActionType: ImeActionType = ImeActionType.ENTER
-    private var languageLabel: String = "English"
+    private var inputLanguage: InputLanguage = InputLanguage.fromId(initialSettings.inputLanguageId)
+    private var languageLabel: String = inputLanguage.spaceLabel
 
     // Pre-allocated views & drawables for fast, zero-recreation state updates
     private val letterKeyViews = mutableListOf<FurKeyView>()
@@ -77,13 +79,30 @@ class GlassKeyboardView(
     private var shiftIconDrawable: ShiftIconDrawable? = null
     private var enterButton: ImageButton? = null
     private var enterIconDrawable: EnterActionIconDrawable? = null
-    private var modeSwitchKey: TextView? = null
+    private var modeSwitchKey: FurKeyView? = null
+    private var symbolsModeSwitchKey: FurKeyView? = null
+    private var periodKeyView: FurKeyView? = null
+    private var symbolsPeriodKeyView: FurKeyView? = null
     private var symbolPageToggleKey: TextView? = null
     private var spaceBarView: TextView? = null
+    private var symbolsSpaceBarView: TextView? = null
+
+    // Banglish undo/re-pick state (tapping Backspace once after Space recalls alternate spellings)
+    private data class LastBanglishCommit(
+        val romanInput: String,
+        val committedWord: String,
+        val alternates: List<String>,
+        val hasTrailingSpace: Boolean
+    )
+    private var lastBanglishCommit: LastBanglishCommit? = null
+    private var rePickReplaceWordLen: Int = 0
+    private var consecutiveCommaCount: Int = 0
+    private var isFastMessageMode: Boolean = false
 
     // Dual-state toolbar (Utility icons <-> Live Word Suggestion Bar)
     private var isSuggestionMode: Boolean = false
     private var currentWordPrefix: String = ""
+    private var previousWordForNext: String = ""
     private var currentSuggestions: List<String> = emptyList()
     private var swapToolbarBtn: ImageButton? = null
     private var toolbarIconsHost: LinearLayout? = null
@@ -123,7 +142,15 @@ class GlassKeyboardView(
         override fun run() {
             if (!isBackspaceRepeating) return
             performKeyHaptic()
+            if (rePickReplaceWordLen > 0) {
+                lastBanglishCommit = null
+                rePickReplaceWordLen = 0
+            }
             dispatchBackspace()
+            if (currentWordPrefix.isNotEmpty()) {
+                currentWordPrefix = currentWordPrefix.dropLast(1)
+                if (isSuggestionMode) refreshSuggestions()
+            }
             mainHandler.postDelayed(this, BACKSPACE_REPEAT_INTERVAL_MS)
         }
     }
@@ -148,6 +175,15 @@ class GlassKeyboardView(
     private var activeLongPressView: FurKeyView? = null
     private var longPressActionConsumed: Boolean = false
     private val altRowScreenLocation = IntArray(2)
+    private var activeEnterLongPressView: View? = null
+    private var enterLongPressConsumed: Boolean = false
+    private val enterLongPressRunnable = Runnable {
+        val anchor = activeEnterLongPressView ?: return@Runnable
+        if (inputLanguage == InputLanguage.BANGLISH) {
+            enterLongPressConsumed = true
+            showAltSuggestionPopup(anchor, BanglishEngine.BENGALI_SPECIAL_MARKS)
+        }
+    }
     private val longPressRunnable = Runnable {
         val anchor = activeLongPressView ?: return@Runnable
         val shortcut = anchor.clipboardShortcut
@@ -191,7 +227,12 @@ class GlassKeyboardView(
     fun updateSettings(newSettings: GlassKeyboardSettings) {
         val themeChanged = newSettings.themeId != settings.themeId
         val structureChanged = newSettings.showNumberRow != settings.showNumberRow
+        val langChanged = newSettings.inputLanguageId != settings.inputLanguageId
         settings = newSettings
+        if (langChanged) {
+            inputLanguage = InputLanguage.fromId(newSettings.inputLanguageId)
+            languageLabel = inputLanguage.spaceLabel
+        }
         if (themeChanged) {
             palette = GlassKeyboardThemes.findById(newSettings.themeId)
         }
@@ -199,6 +240,9 @@ class GlassKeyboardView(
             buildCompleteHierarchy()
         } else {
             numPadView?.updateShowTopNumberRow(settings.showNumberRow)
+            if (langChanged) {
+                syncLanguageUi()
+            }
         }
     }
 
@@ -211,12 +255,23 @@ class GlassKeyboardView(
     fun updateLanguageLabel(label: String, @Suppress("UNUSED_PARAMETER") shortBadge: String) {
         languageLabel = label
         spaceBarView?.text = label
+        symbolsSpaceBarView?.text = label
     }
 
     fun updateWordPrefix(prefix: String) {
-        val cleaned = prefix.takeLastWhile { it.isLetterOrDigit() || it == '\'' || it == '-' }
-        if (cleaned != currentWordPrefix) {
+        updateWordContext(prefix, previousWordForNext)
+    }
+
+    fun updateWordContext(prefix: String, previousWord: String) {
+        if (isFastMessageMode) return
+        val isWordChar: (Char) -> Boolean = {
+            it.isLetterOrDigit() || it in '\u0980'..'\u09FF' || it == '\'' || it == '-' || it == '^' || it == ':'
+        }
+        val cleaned = prefix.takeLastWhile(isWordChar)
+        val cleanedPrev = previousWord.trim().takeLastWhile(isWordChar)
+        if (cleaned != currentWordPrefix || cleanedPrev != previousWordForNext) {
             currentWordPrefix = cleaned
+            previousWordForNext = cleanedPrev
             if (isSuggestionMode) {
                 refreshSuggestions()
             }
@@ -265,15 +320,47 @@ class GlassKeyboardView(
         wave.alpha = if (isVoiceMode) (0.35f + clamped * 0.65f) else 0f
     }
 
+    fun updateAutoCapitalize(shouldCap: Boolean) {
+        if (inputLanguage == InputLanguage.BANGLISH) {
+            // Banglu-style phonetic typing stays naturally lowercase (zero Shift needed)
+            if (shiftState != ShiftState.OFF || isShiftAutoApplied) {
+                shiftState = ShiftState.OFF
+                isShiftAutoApplied = false
+                syncLetterKeyCase()
+            }
+            return
+        }
+        if (shiftState == ShiftState.CAPS_LOCK) return
+        if (shouldCap) {
+            if (shiftState == ShiftState.OFF) {
+                shiftState = ShiftState.SHIFTED
+                isShiftAutoApplied = true
+                syncLetterKeyCase()
+            }
+        } else if (shiftState == ShiftState.SHIFTED && isShiftAutoApplied) {
+            shiftState = ShiftState.OFF
+            isShiftAutoApplied = false
+            syncLetterKeyCase()
+        }
+    }
+
     fun resetToQwerty() {
         mode = KeyboardMode.QWERTY
         shiftState = ShiftState.OFF
+        isShiftAutoApplied = false
+        currentWordPrefix = ""
+        previousWordForNext = ""
+        lastBanglishCommit = null
+        rePickReplaceWordLen = 0
+        consecutiveCommaCount = 0
+        isFastMessageMode = false
         isTranslateMode = false
         translateBarView?.clearDraft()
         translateBarView?.dismissLanguagePicker()
         editPadView?.resetSelectMode()
         syncModeVisibility()
         syncLetterKeyCase()
+        syncLanguageUi()
     }
 
     private fun buildCompleteHierarchy() {
@@ -372,6 +459,7 @@ class GlassKeyboardView(
         syncModeVisibility()
         syncLetterKeyCase()
         syncSymbolKeys()
+        syncLanguageUi()
         enterIconDrawable?.actionType = imeActionType
         numPadView?.updateImeAction(imeActionType)
     }
@@ -407,11 +495,19 @@ class GlassKeyboardView(
                         .setDuration(260L)
                         .setInterpolator(DecelerateInterpolator())
                         .start()
-                    isSuggestionMode = !isSuggestionMode
-                    dismissSuggestionPopup()
-                    syncToolbarMode()
-                    if (isSuggestionMode) {
-                        refreshSuggestions()
+                    if (mode != KeyboardMode.QWERTY && mode != KeyboardMode.NUMPAD) {
+                        mode = KeyboardMode.QWERTY
+                        isSuggestionMode = false
+                        dismissSuggestionPopup()
+                        syncModeVisibility()
+                        syncToolbarMode()
+                    } else {
+                        isSuggestionMode = !isSuggestionMode
+                        dismissSuggestionPopup()
+                        syncToolbarMode()
+                        if (isSuggestionMode) {
+                            refreshSuggestions()
+                        }
                     }
                 }
             }
@@ -632,7 +728,26 @@ class GlassKeyboardView(
     }
 
     private fun refreshSuggestions() {
-        val list = WordSuggestionEngine.getSuggestions(context, currentWordPrefix, limit = 18)
+        val list = if (inputLanguage == InputLanguage.BANGLISH) {
+            val pendingCommit = lastBanglishCommit
+            when {
+                isFastMessageMode -> BanglishEngine.getFastMessages(context)
+                rePickReplaceWordLen > 0 && pendingCommit != null -> pendingCommit.alternates
+                else -> BanglishEngine.getSuggestions(
+                    context = context,
+                    prefix = currentWordPrefix,
+                    limit = 18,
+                    previousWord = previousWordForNext
+                )
+            }
+        } else {
+            WordSuggestionEngine.getSuggestions(
+                context = context,
+                prefix = currentWordPrefix,
+                limit = 18,
+                previousWord = previousWordForNext
+            )
+        }
         currentSuggestions = list
         if (suggestionSlotViews.size >= 3) {
             // Order: [2nd candidate] | [1st/best candidate (center bold)] | [3rd candidate]
@@ -640,7 +755,7 @@ class GlassKeyboardView(
             suggestionSlotViews[1].text = list.getOrNull(0).orEmpty()
             suggestionSlotViews[2].text = list.getOrNull(2).orEmpty()
         }
-        suggestionMoreCue?.visibility = if (list.size > 3 || currentWordPrefix.isNotEmpty()) {
+        suggestionMoreCue?.visibility = if (list.size > 3 || currentWordPrefix.isNotEmpty() || rePickReplaceWordLen > 0) {
             View.VISIBLE
         } else {
             View.INVISIBLE
@@ -651,11 +766,34 @@ class GlassKeyboardView(
     }
 
     private fun commitSuggestionWord(word: String) {
-        val replaceLen = currentWordPrefix.length
+        val cleaned = word.trim()
+        if (cleaned.isEmpty()) return
+        val isBanglish = inputLanguage == InputLanguage.BANGLISH
+        val pendingCommit = lastBanglishCommit
+        val wasFastMessage = isFastMessageMode
+        val replaceLen = when {
+            wasFastMessage -> 2
+            isBanglish && rePickReplaceWordLen > 0 -> rePickReplaceWordLen
+            else -> currentWordPrefix.length
+        }
+        val romanForLearning = if (isBanglish && rePickReplaceWordLen > 0 && pendingCommit != null) {
+            pendingCommit.romanInput
+        } else {
+            currentWordPrefix
+        }
         dismissSuggestionPopup()
-        WordSuggestionEngine.learnWord(context, word)
-        listener?.onSuggestionSelected(word, replaceLen)
+        if (isBanglish && !wasFastMessage) {
+            BanglishEngine.learnSelection(context, romanForLearning, cleaned)
+        } else if (!isBanglish) {
+            WordSuggestionEngine.learnWord(context, cleaned)
+        }
+        listener?.onSuggestionSelected(cleaned, replaceLen)
+        previousWordForNext = cleaned
         currentWordPrefix = ""
+        lastBanglishCommit = null
+        rePickReplaceWordLen = 0
+        consecutiveCommaCount = 0
+        isFastMessageMode = false
         refreshSuggestions()
     }
 
@@ -1109,17 +1247,12 @@ class GlassKeyboardView(
 
     private fun buildBottomRow(isSymbolsMode: Boolean): LinearLayout {
         return createKeyRow(heightDp = 48f).apply {
-            val modeKey = createTextActionKey(
-                label = if (isSymbolsMode) "ABC" else "?123",
+            val modeKey = createModeSwitchKey(
+                isSymbolsMode = isSymbolsMode,
                 weight = 1.45f,
-                textSizeSp = 16f,
-                furShape = FurKeyShape.RECT
-            ) {
-                mode = if (isSymbolsMode) KeyboardMode.QWERTY else KeyboardMode.SYMBOLS_PRIMARY
-                syncModeVisibility()
-                syncSymbolKeys()
-            }
-            if (!isSymbolsMode) modeSwitchKey = modeKey
+                textSizeSp = 16f
+            )
+            if (isSymbolsMode) symbolsModeSwitchKey = modeKey else modeSwitchKey = modeKey
             addView(modeKey)
 
             addView(
@@ -1145,38 +1278,264 @@ class GlassKeyboardView(
             )
 
             val spaceKey = createSpacebarKey(weight = 4.1f)
-            if (!isSymbolsMode) spaceBarView = spaceKey
+            if (isSymbolsMode) symbolsSpaceBarView = spaceKey else spaceBarView = spaceKey
             addView(spaceKey)
 
-            addView(
-                createCharacterKey(
-                    label = ".",
-                    weight = 1.0f,
-                    textSizeSp = 25f,
-                    isLetter = false,
-                    furShape = FurKeyShape.ROUND
-                )
+            val periodKey = createCharacterKey(
+                label = if (inputLanguage == InputLanguage.BANGLISH) "।" else ".",
+                weight = 1.0f,
+                textSizeSp = 25f,
+                isLetter = false,
+                furShape = FurKeyShape.ROUND
             )
+            if (isSymbolsMode) symbolsPeriodKeyView = periodKey else periodKeyView = periodKey
+            addView(periodKey)
 
             val actionDrawable = EnterActionIconDrawable(palette.keyTextColor, dp(25f)).apply {
                 actionType = imeActionType
             }
             if (!isSymbolsMode) enterIconDrawable = actionDrawable
-            val actionBtn = createModifierIconKey(
+            val actionBtn = createEnterActionKey(
                 drawable = actionDrawable,
-                weight = 1.45f,
-                description = "Enter",
-                furShape = FurKeyShape.RECT
-            ) {
-                if (currentWordPrefix.length >= 2) {
-                    WordSuggestionEngine.learnWord(context, currentWordPrefix)
-                }
-                currentWordPrefix = ""
-                if (isSuggestionMode) refreshSuggestions()
-                dispatchEnterAction()
-            }
+                weight = 1.45f
+            )
             if (!isSymbolsMode) enterButton = actionBtn
             addView(actionBtn)
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun createModeSwitchKey(
+        isSymbolsMode: Boolean,
+        weight: Float,
+        textSizeSp: Float
+    ): FurKeyView {
+        val swipeThresholdPx = dp(22f).toFloat().coerceAtLeast(18f)
+        return FurKeyView(context).apply {
+            text = if (isSymbolsMode) "ABC" else "?123"
+            textSize = textSizeSp
+            setTextColor(palette.keyTextColor)
+            typeface = boldTypeface
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            includeFontPadding = false
+            applyLegibleFurTextShadow()
+            isRoundHint = false
+            hintText = inputLanguage.shortBadge
+            alternates = emptyList()
+            background = KeyboardDrawableFactory.createFurKeyBackground(
+                context = context,
+                shape = FurKeyShape.RECT,
+                palette = palette
+            )
+            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, weight).apply {
+                val hMargin = dp(1f)
+                setMargins(hMargin, 0, hMargin, 0)
+            }
+            contentDescription = if (isSymbolsMode) {
+                "ABC, swipe to switch language"
+            } else {
+                "Symbols, swipe to switch language"
+            }
+
+            var downX = 0f
+            var didSwipeLang = false
+
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        view.isPressed = true
+                        view.scaleX = 0.96f
+                        view.scaleY = 0.96f
+                        downX = event.x
+                        didSwipeLang = false
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (!didSwipeLang && abs(event.x - downX) >= swipeThresholdPx) {
+                            didSwipeLang = true
+                            performKeyHaptic()
+                            toggleInputLanguage()
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        view.isPressed = false
+                        view.scaleX = 1.0f
+                        view.scaleY = 1.0f
+                        if (!didSwipeLang) {
+                            performKeyHaptic()
+                            mode = if (isSymbolsMode) KeyboardMode.QWERTY else KeyboardMode.SYMBOLS_PRIMARY
+                            syncModeVisibility()
+                            syncSymbolKeys()
+                        }
+                        view.performClick()
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        view.isPressed = false
+                        view.scaleX = 1.0f
+                        view.scaleY = 1.0f
+                        didSwipeLang = false
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun createEnterActionKey(drawable: Drawable, weight: Float): ImageButton {
+        return ImageButton(context).apply {
+            setImageDrawable(drawable)
+            scaleType = ImageView.ScaleType.CENTER
+            contentDescription = "Enter"
+            isClickable = true
+            isFocusable = true
+            background = KeyboardDrawableFactory.createFurKeyBackground(
+                context = context,
+                shape = FurKeyShape.RECT,
+                palette = palette
+            )
+            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, weight).apply {
+                val hMargin = dp(1f)
+                setMargins(hMargin, 0, hMargin, 0)
+            }
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        mainHandler.removeCallbacks(enterLongPressRunnable)
+                        enterLongPressConsumed = false
+                        activeEnterLongPressView = view
+                        view.isPressed = true
+                        view.scaleX = 0.96f
+                        view.scaleY = 0.96f
+                        performKeyHaptic()
+                        if (inputLanguage == InputLanguage.BANGLISH) {
+                            mainHandler.postDelayed(enterLongPressRunnable, LONG_PRESS_TIMEOUT_MS)
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (isAltPopupShowing && activeEnterLongPressView === view) {
+                            updateAltSelection(event.rawX)
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        mainHandler.removeCallbacks(enterLongPressRunnable)
+                        view.isPressed = false
+                        view.scaleX = 1.0f
+                        view.scaleY = 1.0f
+                        if (enterLongPressConsumed) {
+                            enterLongPressConsumed = false
+                            val picked = activeAltItems.getOrNull(selectedAltIndex)
+                            hideAltSuggestionPopup()
+                            if (!picked.isNullOrEmpty()) {
+                                dispatchTypedText(picked)
+                                trackWordChar(picked)
+                            }
+                        } else {
+                            handleEnterTap()
+                        }
+                        activeEnterLongPressView = null
+                        view.performClick()
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        mainHandler.removeCallbacks(enterLongPressRunnable)
+                        enterLongPressConsumed = false
+                        view.isPressed = false
+                        view.scaleX = 1.0f
+                        view.scaleY = 1.0f
+                        hideAltSuggestionPopup()
+                        activeEnterLongPressView = null
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+    }
+
+    private fun handleEnterTap() {
+        if (inputLanguage == InputLanguage.BANGLISH && !isTranslateMode && !isFastMessageMode && currentWordPrefix.isNotEmpty()) {
+            val candidates = BanglishEngine.getSuggestions(
+                context = context,
+                prefix = currentWordPrefix,
+                limit = 6,
+                previousWord = previousWordForNext
+            )
+            val top = candidates.firstOrNull { it != currentWordPrefix }
+            if (!top.isNullOrEmpty() && top != currentWordPrefix) {
+                listener?.onDeleteCurrentWord(currentWordPrefix.length)
+                listener?.onTextInput(top)
+            }
+        } else if (!isFastMessageMode && currentWordPrefix.length >= 2) {
+            WordSuggestionEngine.learnWord(context, currentWordPrefix)
+        }
+        currentWordPrefix = ""
+        lastBanglishCommit = null
+        rePickReplaceWordLen = 0
+        consecutiveCommaCount = 0
+        isFastMessageMode = false
+        if (isSuggestionMode) refreshSuggestions()
+        dispatchEnterAction()
+    }
+
+    private fun toggleInputLanguage() {
+        inputLanguage = if (inputLanguage == InputLanguage.ENGLISH) {
+            InputLanguage.BANGLISH
+        } else {
+            InputLanguage.ENGLISH
+        }
+        languageLabel = inputLanguage.spaceLabel
+        settings = settings.copy(inputLanguageId = inputLanguage.id)
+        GlassKeyboardPreferences.saveInputLanguageId(context, inputLanguage.id)
+        lastBanglishCommit = null
+        rePickReplaceWordLen = 0
+        consecutiveCommaCount = 0
+        isFastMessageMode = false
+        if (inputLanguage == InputLanguage.BANGLISH) {
+            shiftState = ShiftState.OFF
+            isShiftAutoApplied = false
+        }
+        syncLanguageUi()
+        syncLetterKeyCase()
+        listener?.onLanguageModeChanged(inputLanguage)
+        if (isSuggestionMode) {
+            refreshSuggestions()
+        }
+        android.widget.Toast.makeText(
+            context,
+            if (inputLanguage == InputLanguage.BANGLISH) "বাং • Banglish Phonetic" else "English (US)",
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun syncLanguageUi() {
+        val label = inputLanguage.spaceLabel
+        languageLabel = label
+        spaceBarView?.text = label
+        symbolsSpaceBarView?.text = label
+        val badge = inputLanguage.shortBadge
+        modeSwitchKey?.hintText = badge
+        symbolsModeSwitchKey?.hintText = badge
+        val isBn = inputLanguage == InputLanguage.BANGLISH
+        listOfNotNull(periodKeyView, symbolsPeriodKeyView).forEach { pk ->
+            if (isBn) {
+                pk.text = "।"
+                pk.hintText = "."
+                pk.alternates = listOf(".", "…", "!", "?", ",", ":", ";")
+                pk.contentDescription = "Dari"
+            } else {
+                pk.text = "."
+                pk.hintText = KeyboardLayoutDefinitions.hintFor(".")
+                pk.alternates = KeyboardLayoutDefinitions.alternatesFor(".")
+                pk.contentDescription = "."
+            }
         }
     }
 
@@ -1477,6 +1836,7 @@ class GlassKeyboardView(
                                     picked.firstOrNull()?.isLetter() == true
                                 ) {
                                     shiftState = ShiftState.OFF
+                                    isShiftAutoApplied = false
                                     syncLetterKeyCase()
                                 }
                             }
@@ -1487,6 +1847,7 @@ class GlassKeyboardView(
                             trackWordChar(committed)
                             if (isLetter && shiftState == ShiftState.SHIFTED) {
                                 shiftState = ShiftState.OFF
+                                isShiftAutoApplied = false
                                 syncLetterKeyCase()
                             }
                         }
@@ -1596,11 +1957,40 @@ class GlassKeyboardView(
                     MotionEvent.ACTION_DOWN -> {
                         view.isPressed = true
                         performKeyHaptic()
-                        if (currentWordPrefix.isNotEmpty()) {
-                            currentWordPrefix = currentWordPrefix.dropLast(1)
-                            if (isSuggestionMode) refreshSuggestions()
+                        val pendingCommit = lastBanglishCommit
+                        if (inputLanguage == InputLanguage.BANGLISH &&
+                            currentWordPrefix.isEmpty() &&
+                            pendingCommit != null &&
+                            pendingCommit.hasTrailingSpace &&
+                            rePickReplaceWordLen == 0 &&
+                            pendingCommit.alternates.size > 1 &&
+                            !isTranslateMode
+                        ) {
+                            // Delete the trailing space and restore alternate Bengali spellings
+                            lastBanglishCommit = pendingCommit.copy(hasTrailingSpace = false)
+                            rePickReplaceWordLen = pendingCommit.committedWord.length
+                            dispatchBackspace()
+                            if (!isSuggestionMode && !isVoiceMode && mode == KeyboardMode.QWERTY) {
+                                rotateSwapAndSetSuggestionMode(true)
+                            } else {
+                                refreshSuggestions()
+                            }
+                        } else {
+                            if (isFastMessageMode || consecutiveCommaCount > 0) {
+                                isFastMessageMode = false
+                                consecutiveCommaCount = 0
+                                currentWordPrefix = ""
+                            }
+                            if (rePickReplaceWordLen > 0) {
+                                lastBanglishCommit = null
+                                rePickReplaceWordLen = 0
+                            }
+                            if (currentWordPrefix.isNotEmpty()) {
+                                currentWordPrefix = currentWordPrefix.dropLast(1)
+                                if (isSuggestionMode) refreshSuggestions()
+                            }
+                            dispatchBackspace()
                         }
-                        dispatchBackspace()
                         startBackspaceRepeat()
                         true
                     }
@@ -1678,12 +2068,40 @@ class GlassKeyboardView(
                         view.isPressed = false
                         if (!didSlideCursor) {
                             performKeyHaptic()
-                            if (currentWordPrefix.length >= 2) {
-                                WordSuggestionEngine.learnWord(context, currentWordPrefix)
+                            if (inputLanguage == InputLanguage.BANGLISH && !isTranslateMode && !isFastMessageMode && currentWordPrefix.isNotEmpty()) {
+                                val roman = currentWordPrefix
+                                val candidates = BanglishEngine.getSuggestions(
+                                    context = context,
+                                    prefix = roman,
+                                    limit = 18,
+                                    previousWord = previousWordForNext
+                                )
+                                val top = candidates.firstOrNull { it != roman } ?: candidates.firstOrNull() ?: roman
+                                lastBanglishCommit = LastBanglishCommit(
+                                    romanInput = roman,
+                                    committedWord = top,
+                                    alternates = candidates,
+                                    hasTrailingSpace = true
+                                )
+                                rePickReplaceWordLen = 0
+                                consecutiveCommaCount = 0
+                                isFastMessageMode = false
+                                listener?.onSuggestionSelected(top, roman.length)
+                                previousWordForNext = top
+                                currentWordPrefix = ""
+                                if (isSuggestionMode) refreshSuggestions()
+                            } else {
+                                if (!isFastMessageMode && currentWordPrefix.length >= 2) {
+                                    WordSuggestionEngine.learnWord(context, currentWordPrefix)
+                                }
+                                lastBanglishCommit = null
+                                rePickReplaceWordLen = 0
+                                consecutiveCommaCount = 0
+                                isFastMessageMode = false
+                                currentWordPrefix = ""
+                                if (isSuggestionMode) refreshSuggestions()
+                                dispatchSpace()
                             }
-                            currentWordPrefix = ""
-                            if (isSuggestionMode) refreshSuggestions()
-                            dispatchSpace()
                             view.performClick()
                         }
                         true
@@ -1704,6 +2122,7 @@ class GlassKeyboardView(
 
     private fun handleShiftTap() {
         val now = System.currentTimeMillis()
+        isShiftAutoApplied = false
         shiftState = when (shiftState) {
             ShiftState.OFF -> ShiftState.SHIFTED
             ShiftState.SHIFTED -> {
@@ -1782,7 +2201,39 @@ class GlassKeyboardView(
     private fun trackWordChar(text: String) {
         if (isTranslateMode) return
         val ch = text.firstOrNull() ?: return
-        if (text.length == 1 && (ch.isLetterOrDigit() || ch == '\'' || ch == '-')) {
+        // Fast Message trigger: typing `,,` in Banglish mode opens saved Bangla quick messages
+        if (inputLanguage == InputLanguage.BANGLISH && text == ",") {
+            consecutiveCommaCount++
+            currentWordPrefix = ""
+            lastBanglishCommit = null
+            rePickReplaceWordLen = 0
+            if (consecutiveCommaCount >= 2) {
+                isFastMessageMode = true
+                currentWordPrefix = ",,"
+                if (!isSuggestionMode && !isVoiceMode && mode == KeyboardMode.QWERTY) {
+                    rotateSwapAndSetSuggestionMode(true)
+                } else {
+                    refreshSuggestions()
+                }
+                return
+            }
+            if (isSuggestionMode) refreshSuggestions()
+            return
+        }
+        consecutiveCommaCount = 0
+        isFastMessageMode = false
+        val isWordChar = text.length == 1 && (
+            ch.isLetterOrDigit() ||
+                ch in '\u0980'..'\u09FF' ||
+                ch == '\'' || ch == '-' ||
+                (inputLanguage == InputLanguage.BANGLISH && (ch == '^' || ch == ':'))
+            )
+        if (isWordChar) {
+            if (rePickReplaceWordLen > 0) {
+                lastBanglishCommit = null
+                rePickReplaceWordLen = 0
+            }
+            lastBanglishCommit = null
             currentWordPrefix += ch
             // Automatically rotate Swap button and reveal live suggestion bar while typing
             if (!isSuggestionMode && !isVoiceMode && mode == KeyboardMode.QWERTY) {
@@ -1791,9 +2242,14 @@ class GlassKeyboardView(
             }
         } else {
             if (currentWordPrefix.length >= 2) {
-                WordSuggestionEngine.learnWord(context, currentWordPrefix)
+                if (inputLanguage == InputLanguage.ENGLISH) {
+                    WordSuggestionEngine.learnWord(context, currentWordPrefix)
+                }
+                previousWordForNext = currentWordPrefix
             }
             currentWordPrefix = ""
+            lastBanglishCommit = null
+            rePickReplaceWordLen = 0
         }
         if (isSuggestionMode) refreshSuggestions()
     }
@@ -1802,6 +2258,9 @@ class GlassKeyboardView(
         if (isTranslateMode) {
             translateBarView?.appendText(text)
         } else {
+            if (inputLanguage == InputLanguage.BANGLISH && text == ",") {
+                listener?.onTrimSpaceBeforeComma()
+            }
             listener?.onTextInput(text)
         }
     }
@@ -2010,6 +2469,7 @@ class GlassKeyboardView(
 
     private fun cancelPendingLongPress() {
         mainHandler.removeCallbacks(longPressRunnable)
+        mainHandler.removeCallbacks(enterLongPressRunnable)
     }
 
     private fun ensureAltPopup(): PopupWindow {

@@ -100,7 +100,7 @@ class NumPadView(
                 setShadowLayer(2f, 0f, 1f, COLOR_FUR_SHADOW)
                 gravity = Gravity.CENTER
                 includeFontPadding = false
-                paint.isFakeBoldText = true
+            
                 isClickable = true
                 isFocusable = true
                 background = createFurSurface(FurKeyShape.SQUARE)
@@ -124,7 +124,7 @@ class NumPadView(
             orientation = HORIZONTAL
             clipChildren = false
             clipToPadding = false
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(188f)).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(210f)).apply {
                 bottomMargin = dp(5f)
             }
         }

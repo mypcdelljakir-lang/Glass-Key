@@ -26,6 +26,19 @@ enum class ShiftState {
 }
 
 /**
+ * Active typing language toggled by swiping the ?123 / ABC key.
+ */
+enum class InputLanguage(val id: String, val spaceLabel: String, val shortBadge: String) {
+    ENGLISH("en", "English", "EN"),
+    BANGLISH("bn_phonetic", "বাং • Banglish", "বাং");
+
+    companion object {
+        fun fromId(id: String?): InputLanguage =
+            entries.firstOrNull { it.id == id } ?: ENGLISH
+    }
+}
+
+/**
  * Toolbar action types mapped directly to the top utility strip icons.
  */
 enum class ToolbarAction {
@@ -106,6 +119,8 @@ interface GlassKeyboardListener {
     fun onOpenClipboardManager() {}
     fun onVoiceInputRequested()
     fun onLanguageSwitchRequested()
+    fun onLanguageModeChanged(language: InputLanguage) {}
+    fun onTrimSpaceBeforeComma() {}
     fun getClipboardPreviewItems(): List<String>
     fun getActiveSelectionText(): String = ""
     fun getActiveBoxText(): String = ""

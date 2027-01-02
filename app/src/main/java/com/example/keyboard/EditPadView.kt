@@ -235,7 +235,7 @@ class EditPadView(
                 createIconSublabelKey(
                     icon = EditPadBoundaryIconDrawable(palette.keyTextColor, dp(22f), toEnd = false),
                     sublabel = "Start",
-                    description = "Move to line start",
+                    description = "Move to text start",
                     repeatable = false
                 ) {
                     listenerProvider()?.onEditPadLineBoundary(toEnd = false, extendSelection = isSelectMode)
@@ -254,7 +254,7 @@ class EditPadView(
                 createIconSublabelKey(
                     icon = EditPadBoundaryIconDrawable(palette.keyTextColor, dp(22f), toEnd = true),
                     sublabel = "End",
-                    description = "Move to line end",
+                    description = "Move to text end",
                     repeatable = false
                 ) {
                     listenerProvider()?.onEditPadLineBoundary(toEnd = true, extendSelection = isSelectMode)

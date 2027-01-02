@@ -19,3 +19,8 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Preserve JNI entry points for optional Rust rupantor Avro engine
+-keep class com.example.keyboard.RupantorNative {
+    native <methods>;
+}

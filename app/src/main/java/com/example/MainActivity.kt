@@ -58,6 +58,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +91,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.keyboard.ClipboardHistoryStore
 import com.example.keyboard.GlassKeyboardListener
+import com.example.keyboard.InputLanguage
 import com.example.keyboard.GlassKeyboardPreferences
 import com.example.keyboard.GlassKeyboardService
 import com.example.keyboard.GlassKeyboardSettings
@@ -597,14 +599,18 @@ private fun GlassKeyCompanionScreen(
                                 override fun onEnterAction() {
                                     val prefix = previewText.substring(0, cursorPosition.coerceIn(0, previewText.length))
                                         .takeLastWhile { it.isLetterOrDigit() || it == '\'' || it == '-' }
-                                    if (prefix.length >= 2) WordSuggestionEngine.learnWord(context, prefix)
+                                    if (settings.inputLanguageId != InputLanguage.BANGLISH.id && prefix.length >= 2) {
+                                        WordSuggestionEngine.learnWord(context, prefix)
+                                    }
                                     onTextInput("\n")
                                 }
 
                                 override fun onSpace() {
                                     val prefix = previewText.substring(0, cursorPosition.coerceIn(0, previewText.length))
                                         .takeLastWhile { it.isLetterOrDigit() || it == '\'' || it == '-' }
-                                    if (prefix.length >= 2) WordSuggestionEngine.learnWord(context, prefix)
+                                    if (settings.inputLanguageId != InputLanguage.BANGLISH.id && prefix.length >= 2) {
+                                        WordSuggestionEngine.learnWord(context, prefix)
+                                    }
                                     onTextInput(" ")
                                 }
 
@@ -617,7 +623,9 @@ private fun GlassKeyCompanionScreen(
                                     val next = start + word.length + 1
                                     selAnchor = next
                                     cursorPosition = next
-                                    WordSuggestionEngine.learnWord(context, word)
+                                    if (settings.inputLanguageId != InputLanguage.BANGLISH.id) {
+                                        WordSuggestionEngine.learnWord(context, word)
+                                    }
                                 }
 
                                 override fun onDeleteCurrentWord(replaceLength: Int) {
@@ -666,16 +674,8 @@ private fun GlassKeyCompanionScreen(
                                 }
 
                                 override fun onEditPadLineBoundary(toEnd: Boolean, extendSelection: Boolean) {
-                                    val text = previewText
-                                    val len = text.length
-                                    val focus = cursorPosition.coerceIn(0, len)
-                                    val target = if (toEnd) {
-                                        val nl = text.indexOf('\n', focus)
-                                        if (nl == -1) len else nl
-                                    } else {
-                                        val nl = if (focus > 0) text.lastIndexOf('\n', focus - 1) else -1
-                                        if (nl == -1) 0 else nl + 1
-                                    }
+                                    val len = previewText.length
+                                    val target = if (toEnd) len else 0
                                     if (!extendSelection) selAnchor = target
                                     cursorPosition = target
                                 }
@@ -788,7 +788,21 @@ private fun GlassKeyCompanionScreen(
                                 }
 
                                 override fun onLanguageSwitchRequested() {
-                                    Toast.makeText(context, "Layout: English (US)", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Swipe ?123 to switch EN ↔ বাং", Toast.LENGTH_SHORT).show()
+                                }
+
+                                override fun onLanguageModeChanged(language: InputLanguage) {
+                                    settings = settings.copy(inputLanguageId = language.id)
+                                }
+
+                                override fun onTrimSpaceBeforeComma() {
+                                    val len = previewText.length
+                                    val c = cursorPosition.coerceIn(0, len)
+                                    if (c > 0 && previewText[c - 1] == ' ') {
+                                        previewText = previewText.removeRange(c - 1, c)
+                                        selAnchor = c - 1
+                                        cursorPosition = c - 1
+                                    }
                                 }
 
                                 override fun getClipboardPreviewItems(): List<String> {
@@ -819,9 +833,32 @@ private fun GlassKeyCompanionScreen(
                         val selectedLen = abs(cursorPosition - selAnchor)
                         val undoReady = undoStack.isNotEmpty()
                         val redoReady = redoStack.isNotEmpty()
-                        val currentPrefix = remember(previewText, cursorPosition) {
-                            previewText.substring(0, cursorPosition.coerceIn(0, previewText.length))
-                                .takeLastWhile { it.isLetterOrDigit() || it == '\'' || it == '-' }
+                        val (currentPrefix, previousWord) = remember(previewText, cursorPosition) {
+                            val before = previewText.substring(0, cursorPosition.coerceIn(0, previewText.length))
+                            val isWordChar: (Char) -> Boolean = {
+                                it.isLetterOrDigit() || it in '\u0980'..'\u09FF' || it == '\'' || it == '-' || it == '^' || it == ':'
+                            }
+                            val prefix = before.takeLastWhile(isWordChar)
+                            val withoutPrefix = before.dropLast(prefix.length)
+                            val trimmedBefore = withoutPrefix.trimEnd { !isWordChar(it) }
+                            val prev = if (trimmedBefore.isNotEmpty() && withoutPrefix.lastOrNull()?.let { it == ' ' || it == '\t' } == true) {
+                                trimmedBefore.takeLastWhile(isWordChar)
+                            } else {
+                                ""
+                            }
+                            prefix to prev
+                        }
+                        val shouldAutoCap = remember(previewText, cursorPosition, settings.inputLanguageId) {
+                            if (settings.inputLanguageId == InputLanguage.BANGLISH.id) {
+                                false
+                            } else {
+                                val before = previewText.substring(0, cursorPosition.coerceIn(0, previewText.length))
+                                val trimmed = before.trimEnd(' ', '\t')
+                                trimmed.isEmpty() || trimmed.endsWith('\n') || trimmed.endsWith('\r')
+                            }
+                        }
+                        LaunchedEffect(previewKeyboardRef, previewText, cursorPosition, settings.inputLanguageId) {
+                            previewKeyboardRef?.updateAutoCapitalize(shouldAutoCap)
                         }
                         AndroidView(
                             modifier = Modifier
@@ -833,7 +870,8 @@ private fun GlassKeyCompanionScreen(
                                     listener = previewListener
                                     updateImeAction(ImeActionType.ENTER)
                                     updateSelectionState(selectedLen, undoReady, redoReady)
-                                    updateWordPrefix(currentPrefix)
+                                    updateWordContext(currentPrefix, previousWord)
+                                    updateAutoCapitalize(shouldAutoCap)
                                 }
                             },
                             update = { view ->
@@ -841,7 +879,7 @@ private fun GlassKeyCompanionScreen(
                                 view.listener = previewListener
                                 view.updateSettings(settings)
                                 view.updateSelectionState(selectedLen, undoReady, redoReady)
-                                view.updateWordPrefix(currentPrefix)
+                                view.updateWordContext(currentPrefix, previousWord)
                             }
                         )
                     }

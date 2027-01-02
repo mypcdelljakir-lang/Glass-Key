@@ -1,0 +1,22 @@
+[package]
+name = "glasskey_rupantor"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+description = "Thin JNI bridge exposing the MPL-2.0 rupantor Avro Phonetic Rust engine to GlassKey Android keyboard."
+
+[lib]
+name = "glasskey_rupantor"
+crate-type = ["cdylib"]
+
+[dependencies]
+# OpenBangla rupantor (MPL-2.0) — Avro Phonetic parser in pure Rust.
+# Keep this crate unmodified in your repository to comply with MPL-2.0 file-level copyleft.
+rupantor = "0.3"
+jni = "0.21"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

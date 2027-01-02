@@ -11,7 +11,8 @@ data class GlassKeyboardSettings(
     val themeId: String = GlassKeyboardThemes.DARK_GLASS.id,
     val hapticEnabled: Boolean = true,
     val showNumberRow: Boolean = true,
-    val showEmojiStrip: Boolean = true
+    val showEmojiStrip: Boolean = true,
+    val inputLanguageId: String = InputLanguage.ENGLISH.id
 )
 
 object GlassKeyboardPreferences {
@@ -20,6 +21,7 @@ object GlassKeyboardPreferences {
     private const val KEY_HAPTIC = "haptic_enabled"
     private const val KEY_NUMBER_ROW = "show_number_row"
     private const val KEY_EMOJI_STRIP = "show_emoji_strip"
+    private const val KEY_INPUT_LANGUAGE = "input_language_id"
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -31,7 +33,9 @@ object GlassKeyboardPreferences {
                 ?: GlassKeyboardThemes.DARK_GLASS.id,
             hapticEnabled = p.getBoolean(KEY_HAPTIC, true),
             showNumberRow = p.getBoolean(KEY_NUMBER_ROW, true),
-            showEmojiStrip = p.getBoolean(KEY_EMOJI_STRIP, true)
+            showEmojiStrip = p.getBoolean(KEY_EMOJI_STRIP, true),
+            inputLanguageId = p.getString(KEY_INPUT_LANGUAGE, InputLanguage.ENGLISH.id)
+                ?: InputLanguage.ENGLISH.id
         )
     }
 
@@ -49,5 +53,9 @@ object GlassKeyboardPreferences {
 
     fun saveShowEmojiStrip(context: Context, show: Boolean) {
         prefs(context).edit().putBoolean(KEY_EMOJI_STRIP, show).apply()
+    }
+
+    fun saveInputLanguageId(context: Context, languageId: String) {
+        prefs(context).edit().putString(KEY_INPUT_LANGUAGE, languageId).apply()
     }
 }
